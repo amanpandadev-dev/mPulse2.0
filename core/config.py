@@ -60,7 +60,7 @@ class Settings(BaseSettings):
     ollama_timeout: int = 120
     ollama_temperature: float = 0.1
     ollama_num_ctx: int = 65536   # Context window size (tokens) — 64K default
-    ollama_num_predict: int = 2048  # Max output tokens per response
+    ollama_num_predict: int = 8192  # Max output tokens per response
 
     @field_validator("ollama_host", mode="before")
     @classmethod
@@ -80,6 +80,8 @@ class Settings(BaseSettings):
     # Agent Configuration
     agent_max_retries: int = 3
     agent_timeout_seconds: int = 60
+    agent_concurrency_limit: int = 5
+    profiles_per_llm_call: int = 3
     min_confidence_threshold: float = 0.5
 
     # Tier Control

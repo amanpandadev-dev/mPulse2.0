@@ -258,8 +258,8 @@ Analyze it and respond with the specified JSON format."""
         user_prompt = self.build_prompt(summary)
 
         logger.debug(f"Agent invocation | agent={self.name}, chunk_id={chunk_id}")
-        logger.info(f"--- [AGENT: {self.name}] SYSTEM PROMPT ---\n{system_prompt}\n-----------------------------------------")
-        logger.info(f"--- [AGENT: {self.name}] USER PROMPT ---\n{user_prompt}\n---------------------------------------")
+        # logger.info(f"--- [AGENT: {self.name}] SYSTEM PROMPT ---\n{system_prompt}\n-----------------------------------------")
+        # logger.info(f"--- [AGENT: {self.name}] USER PROMPT ---\n{user_prompt}\n---------------------------------------")
 
         try:
             # Call Ollama
@@ -268,7 +268,7 @@ Analyze it and respond with the specified JSON format."""
                 system_prompt=system_prompt,
             )
             
-            logger.info(f"--- [AGENT: {self.name}] RAW LLM RESPONSE ---\n{response}\n--------------------------------------------")
+            # logger.info(f"--- [AGENT: {self.name}] RAW LLM RESPONSE ---\n{response}\n--------------------------------------------")
 
             # Parse JSON response
             parsed = self._parse_json_response(response)
@@ -379,13 +379,24 @@ Analyze it and respond with the specified JSON format."""
                 pass
 
         # ── 5. Give up — log the raw response to aid debugging ────────────────
+        import time
+        from core.config import get_settings
+        err_dir = get_settings().processed_dir
+        err_dir.mkdir(parents=True, exist_ok=True)
+        err_file = str(err_dir / f"failed_llm_response_{int(time.time())}.txt")
+        try:
+            with open(err_file, "w", encoding="utf-8") as f:
+                f.write(text)
+        except Exception:
+            pass
+
         preview = (text[:600] + "…") if len(text) > 600 else text
         logger.error(
             f"JSON parse failed after all fallbacks | agent={self.name} | "
-            f"raw_response_preview={preview!r}"
+            f"raw_response_preview={preview!r} | full_response_saved_to={err_file}"
         )
         raise AgentError(
-            "Failed to parse JSON from agent response",
+            f"Failed to parse JSON from agent response. Check {err_file}",
             agent_name=self.name,
             raw_output=text[:600],
         )

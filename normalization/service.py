@@ -14,7 +14,7 @@ from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, timezone
 from functools import lru_cache
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, unquote
 from uuid import UUID, uuid4
 
 from core.config import get_settings
@@ -43,6 +43,7 @@ class NormalizationService:
 
     # Pre-compiled regex for speed
     IP_PATTERN = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+    STATIC_EXTENSIONS = re.compile(r'(?i)\.(css|js|jpg|jpeg|png|gif|ico|svg|woff|woff2|ttf|eot|mp4|webm|wav|mp3|ogg)$')
 
     # RFC 1918 private IP ranges
     PRIVATE_RANGES = [
@@ -110,9 +111,7 @@ class NormalizationService:
 
             # If src_ip is missing, discard the event immediately
             if not src_ip:
-                # Log at DEBUG only — callers (normalize_batch / normalize_batch_parallel)
-                # emit a single aggregated summary so this never floods INFO logs.
-                logger.debug(f"Discarding event due to missing source IP | file_id={parsed.file_id}, row_hash={parsed.row_hash}")
+                # Discard without individual logging; batch completion will log aggregate count
                 return None
 
             # Ensure src_ip and dst_ip are never the same
@@ -148,11 +147,20 @@ class NormalizationService:
                 parsed_data.get("url")
                 or vendor_data.get("url")
                 or parsed_data.get("raw_url")
-                )
+            )
+            if raw_url:
+                raw_url = unquote(str(raw_url))
+                
             uri_path, uri_query = self._extract_uri_parts(
                 raw_uri,
                 parsed_data.get("uri_query"),
             )
+
+            # Flag static content logs (instead of discarding them) so Target pipeline can detect HTTP Floods
+            is_static_content = False
+            if uri_path and self.STATIC_EXTENSIONS.search(uri_path):
+                is_static_content = True
+                parsed._is_static = True
 
             original_message = parsed_data.get("original_message") or parsed.raw_message
             if not original_message and vendor_data:
@@ -166,6 +174,15 @@ class NormalizationService:
             username = parsed.username
             if not username and parsed_data:
                 username = parsed_data.get("user_id")
+                
+            # Fallback to URL query parameters
+            if not username and uri_query:
+                from urllib.parse import parse_qs
+                qs = parse_qs(uri_query)
+                for key in ["userid", "user_id", "uid", "username", "user"]:
+                    if key in qs:
+                        username = qs[key][0]
+                        break
 
             # Derive deterministic event_id from row_hash so the same log row
             # always maps to the same UUID across runs, fixing deduplication inconsistency.
@@ -201,6 +218,7 @@ class NormalizationService:
                 request_size=self._safe_int(parsed_data.get("request_size")),
                 response_size=self._safe_int(parsed_data.get("response_size")),
                 original_message=original_message,
+                is_static=is_static_content,
             )
 
             self.events_normalized += 1
@@ -245,9 +263,9 @@ class NormalizationService:
             if event:
                 normalized.append(event)
             else:
-                # Distinguish discard (missing src_ip) from hard error
+                # Distinguish discard from hard error
                 src_ip = self._normalize_ip(parsed.source_address)
-                if not src_ip:
+                if not src_ip or getattr(parsed, "_is_static", False):
                     discard_count += 1
                 else:
                     error_count += 1
@@ -255,7 +273,7 @@ class NormalizationService:
         logger.info(
             f"Batch normalization complete | file_id={file_id}, "
             f"total={len(parsed_events)}, normalized={len(normalized)}, "
-            f"discarded_no_src_ip={discard_count}, errors={error_count}"
+            f"discarded={discard_count}, errors={error_count}"
         )
 
         return EventBatch(
@@ -273,11 +291,15 @@ class NormalizationService:
         """Normalize URI into path + query parts."""
         query = str(explicit_query).strip() if explicit_query else None
         if not raw_uri:
-            return None, query
+            return None, (unquote(query) if query else None)
 
         uri = str(raw_uri).strip()
         if not uri:
-            return None, query
+            return None, (unquote(query) if query else None)
+            
+        uri = unquote(uri)
+        if query:
+            query = unquote(query)
 
         # Handle bare query-string payloads
         if "?" not in uri and "=" in uri and not uri.startswith("/") and "://" not in uri:
@@ -509,7 +531,7 @@ def _worker_normalize_batch(
             normalized.append(event)
         else:
             src_ip = svc._normalize_ip(parsed.source_address)
-            if not src_ip:
+            if not src_ip or getattr(parsed, "_is_static", False):
                 discard_count += 1
             else:
                 errors += 1
@@ -517,7 +539,7 @@ def _worker_normalize_batch(
     logger.info(
         f"[worker] Normalization sub-batch complete | file_id={file_id}, "
         f"total={len(parsed_events)}, normalized={len(normalized)}, "
-        f"discarded_no_src_ip={discard_count}, errors={errors}"
+        f"discarded={discard_count}, errors={errors}"
     )
 
     return normalized, errors + discard_count

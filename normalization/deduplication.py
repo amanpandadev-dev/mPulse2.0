@@ -5,8 +5,9 @@ Collapses identical normalized events into a single canonical event.
 Duplicate rows are discarded and are not counted by downstream detection.
 """
 
-from __future__ import annotations
 
+from __future__ import annotations
+from typing import List, Dict
 import json
 from pathlib import Path
 
@@ -50,7 +51,6 @@ class Deduplicator:
             identity_key = event.row_hash
 
             if identity_key in unique_events:
-                logger.debug(f"Duplicate detected | row_hash={identity_key}")
                 continue
 
             # Store a copy so mutations here never bleed back into the caller's list.
@@ -61,6 +61,7 @@ class Deduplicator:
 
         logger.info(
             f"Deduplication complete | input={len(events)}, output={len(deduplicated)}, "
+            f"duplicates_discarded={len(events) - len(deduplicated)}, "
             f"reduction={1.0 - (len(deduplicated) / len(events)) if len(events) > 0 else 0:.1%}"
         )
 

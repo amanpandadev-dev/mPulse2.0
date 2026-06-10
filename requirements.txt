@@ -1,0 +1,17 @@
+fastapi>=0.109.0
+uvicorn[standard]>=0.27.0
+python-multipart>=0.0.6
+pydantic>=2.5.0
+pydantic-settings>=2.1.0
+langchain>=0.1.0
+langgraph>=0.0.20
+ollama>=0.1.6
+pandas>=2.1.0
+numpy>=1.26.0
+sqlalchemy>=2.0.0
+httpx>=0.26.0
+aiofiles>=23.2.0
+python-dateutil>=2.8.0
+pyarrow>=14.0.1
+geoip2>=4.8.0
+eval_type_backport

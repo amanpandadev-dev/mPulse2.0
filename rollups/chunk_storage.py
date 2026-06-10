@@ -20,7 +20,7 @@ import pyarrow.parquet as pq
 
 from core.config import get_settings
 from core.logging import get_logger
-from shared_models.chunks import BehavioralChunk
+from shared_models.chunks import EvidenceProfile
 
 logger = get_logger(__name__)
 
@@ -44,7 +44,7 @@ class ChunkStorage:
     def __init__(self):
         self.chunks_dir = _get_chunks_dir()
 
-    def store_chunks(self, file_id: str, chunks: List[BehavioralChunk]) -> None:
+    def store_chunks(self, file_id: str, chunks: List[EvidenceProfile]) -> None:
         """
         Store chunks using Parquet with Hive partitioning.
         Massively decreases file size and natively loads into GPU VRAM.
@@ -53,28 +53,18 @@ class ChunkStorage:
         chunk_data = []
         for chunk in chunks:
             data = chunk.model_dump(mode='json')
-            data["port_traffic"] = json.dumps(data.get("port_traffic", {}))
-            data["protocol_distribution"] = json.dumps(data.get("protocol_distribution", {}))
-            data["action_distribution"] = json.dumps(data.get("action_distribution", {}))
             
-            # Serialize highly dynamic lists to avoid PyArrow schema inference errors
-            events_to_store = []
-            for event in data.get("events", []):
-                pruned_event = {
-                    "event_id": event.get("event_id"),
-                    "timestamp": event.get("timestamp"),
-                    "src_ip": event.get("src_ip"),
-                    "dst_ip": event.get("dst_ip"),
-                    "username": event.get("username"),
-                    "raw_url": event.get("raw_url"),
-                    "user_agent": event.get("user_agent"),
-                    "http_status": event.get("http_status"),
-                    "original_message": event.get("original_message")
-                }
-                events_to_store.append({k: v for k, v in pruned_event.items() if v is not None})
-                
-            data["events"] = json.dumps(events_to_store)
-            data["flagged_rules"] = json.dumps(data.get("flagged_rules") or [])
+            # Serialize nested dicts/lists to JSON strings to avoid PyArrow schema inference errors
+            data["traffic"] = json.dumps(data.get("traffic", {}))
+            data["status"] = json.dumps(data.get("status", {}))
+            data["methods"] = json.dumps(data.get("methods", {}))
+            data["targets"] = json.dumps(data.get("targets", []))
+            data["signatures"] = json.dumps(data.get("signatures", {}))
+            data["evidence"] = json.dumps(data.get("evidence", {}))
+            data["user_agent_intel"] = json.dumps(data.get("user_agent_intel", {}))
+            data["login_context"] = json.dumps(data.get("login_context", {}))
+            data["download_context"] = json.dumps(data.get("download_context", {}))
+            data["baseline_context"] = json.dumps(data.get("baseline_context", {}))
             
             chunk_data.append(data)
 
@@ -130,7 +120,7 @@ class ChunkStorage:
 
         return deleted_count
 
-    def get_all_chunks(self) -> Generator[BehavioralChunk, None, None]:
+    def get_all_chunks(self) -> Generator[EvidenceProfile, None, None]:
         """
         Memory-efficient CPU generator fallback.
         Recursively finds Parquet files and yields chunks to avoid OOM.
@@ -146,18 +136,16 @@ class ChunkStorage:
                 for chunk_dict in chunks_data:
                     try:
                         # Reparse Parquet JSON strings back to dicts/lists
-                        if isinstance(chunk_dict.get("port_traffic"), str):
-                            chunk_dict["port_traffic"] = json.loads(chunk_dict["port_traffic"])
-                        if isinstance(chunk_dict.get("protocol_distribution"), str):
-                            chunk_dict["protocol_distribution"] = json.loads(chunk_dict["protocol_distribution"])
-                        if isinstance(chunk_dict.get("action_distribution"), str):
-                            chunk_dict["action_distribution"] = json.loads(chunk_dict["action_distribution"])
-                        if isinstance(chunk_dict.get("events"), str):
-                            chunk_dict["events"] = json.loads(chunk_dict["events"])
-                        if isinstance(chunk_dict.get("flagged_rules"), str):
-                            chunk_dict["flagged_rules"] = json.loads(chunk_dict["flagged_rules"])
+                        fields_to_parse = [
+                            "traffic", "status", "methods", "targets",
+                            "signatures", "evidence", "user_agent_intel",
+                            "login_context", "download_context", "baseline_context"
+                        ]
+                        for field in fields_to_parse:
+                            if isinstance(chunk_dict.get(field), str):
+                                chunk_dict[field] = json.loads(chunk_dict[field])
 
-                        yield BehavioralChunk.model_validate(chunk_dict)
+                        yield EvidenceProfile.model_validate(chunk_dict)
                     except Exception as e:
                         logger.warning(f"Skipping malformed chunk in {cf.name}: {e}")
 

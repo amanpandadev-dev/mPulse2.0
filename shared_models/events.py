@@ -145,6 +145,7 @@ class NormalizedEvent(BaseModel):
     # Enrichment flags
     enriched: bool = False
     enrichment_source: Optional[str] = None
+    is_static: bool = False
 
     model_config = ConfigDict()
 

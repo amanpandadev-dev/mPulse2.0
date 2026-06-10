@@ -1,0 +1,134 @@
+# CyberDef 2.0: Next-Generation Intelligent Log Analysis
+
+Welcome to the deep-dive presentation deck for the CyberDef 2.0 architecture. This deck details the engineering, workflows, and logic behind our end-to-end multi-tiered log intelligence pipeline.
+
+````carousel
+## Slide 1: Executive Overview & Architecture
+
+**Goal:** Provide an automated, multi-tiered log intelligence pipeline that aggressively filters noise, retains 100% forensic visibility, and leverages a stateful multi-agent AI system to validate and contextualize threats.
+
+**The Multi-Tiered Pipeline:**
+
+```mermaid
+graph TD
+    A[Raw Logs] --> B(Ingestion & Normalization)
+    B --> C{Tier 1: Deterministic Engine}
+    C --> D{Tier 2: Correlation Engine}
+    C -.-> E[Tier 3: Multi-Agent AI Orchestrator]
+    D -.-> E
+    E --> F((Final Markdown Incident Report))
+```
+
+*   **Tier 1:** High-speed regex and thresholding (Sub-millisecond).
+*   **Tier 2:** Time-series behavioral profiling via Hive-partitioned Parquet.
+*   **Tier 3:** Deep LLM validation via `langgraph` stateful workflows.
+
+<!-- slide -->
+## Slide 2: Ingestion & Normalization Phase
+
+The system acts as a universal translator, standardizing chaotic log telemetry from disparate sources (Firewalls, WAFs, Proxies) into a strictly typed Pydantic schema.
+
+**The `NormalizedEvent` Schema:**
+*   **Identity & Network:** `src_ip`, `dst_ip`, `src_port`, `dst_port`, `username`
+*   **Application Layer:** `raw_url`, `uri_path`, `user_agent`, `http_status`, `http_method`
+*   **Metrics:** `bytes_sent`, `duration_ms`
+*   **Forensics:** `original_message`, `vendor_specific`
+
+**Design Philosophy:**
+Downstream engines are completely agnostic to the origin of the log. They operate exclusively on the `NormalizedEvent` objects, ensuring universal compatibility.
+
+<!-- slide -->
+## Slide 3: Tier 1 - Deterministic Rules Engine
+
+**Goal:** Rapidly identify known attack signatures and blatant misbehavior using exact-match logic.
+
+**Mechanics & Implementation:**
+*   **Stateless Regex Matching:** Detects payloads like SQL injection (`UNION SELECT`), Path Traversal (`../`), and known bad user agents (e.g., `sqlmap`).
+*   **Stateful Thresholding:** Tracks rate limits and auth failures in memory to detect high-speed brute force or DoS attempts.
+*   **100% Transparency Guarantee:** Zero alerts are dropped silently. Every deterministic finding is converted into a `DeterministicThreat` and securely lodged into the pipeline, even if classified as "noise".
+
+<!-- slide -->
+## Slide 4: Tier 2 - Behavioral Correlation & Storage
+
+**Goal:** Detect sophisticated, "low-and-slow" attacks by grouping historical traffic patterns across extensive time windows.
+
+**The Processing Pipeline:**
+1.  **Semantic Chunking:** Millions of events are compressed into dense `BehavioralChunk` objects grouped by IP and time window.
+2.  **Activity Profiling:** Calculates `port_traffic`, `protocol_distribution`, and `temporal_pattern` (e.g., *Bursty*, *Periodic*).
+3.  **Cross-Batch Correlation:** Detects kill-chain progressions, scanner persistence, and off-hours anomalies by scanning current chunks against historical data.
+
+**Storage Optimization (Parquet):**
+*   Historical chunks are persisted using columnar Hive-partitioned Parquet.
+*   **Deep Pruning:** Before writing to disk, bloated raw events are aggressively pruned. Only 9 critical telemetry fields (URL, IP, Evidence, etc.) are saved, stripping out null values. This ensures lightning-fast GPU memory loads and minimizes disk footprint.
+
+<!-- slide -->
+## Slide 5: Tier 3 - Multi-Agent AI Orchestrator
+
+**Goal:** Provide human-level validation to aggressively eliminate False Positives (FPs) and map True Positives (TPs) to recognized frameworks.
+
+**LangGraph Architecture:**
+Rather than relying on a single, massive LLM prompt, Tier 3 uses a directed graph to orchestrate specialized AI agents.
+
+```mermaid
+stateDiagram-v2
+    [*] --> BehavioralAgent: Chunks Flagged by T1/T2
+    BehavioralAgent --> EarlyStop(FP): is_suspicious == False
+    BehavioralAgent --> IntentAgent(TP): is_suspicious == True
+    IntentAgent --> MitreAgent
+    MitreAgent --> TriageAgent
+    EarlyStop(FP) --> [*]
+    TriageAgent --> [*]
+```
+
+<!-- slide -->
+## Slide 6: Agent 1 - Behavioral Interpretation
+
+**Role:** The True Positive / False Positive (FP) Validator.
+
+**Execution Logic:**
+*   **Input:** The chunk summary + the exact `evidence` that triggered the Tier 1/2 rule.
+*   **Validation:** Evaluates if the evidence represents a genuine attack payload or merely a benign pattern that tripped a noisy rule.
+
+**Early Stopping Mechanism:**
+If the agent determines the alert is a False Positive (`is_suspicious == False`), the Orchestrator immediately sets `stop_downstream = True`. The Intent, MITRE, and Triage agents are skipped to conserve compute resources, and the event is immediately filed as `"AI Analyzed - needs human review"`.
+
+<!-- slide -->
+## Slide 7: Agents 2 & 3 - Intent Analysis and MITRE
+
+If Agent 1 confirms the threat is a True Positive, the pipeline engages the profiling agents.
+
+**1. Intent Analysis Agent:**
+*   Evaluates the attacker's ultimate goal using the contextual profile.
+*   Categorizes the attack into actionable buckets (e.g., *Data Exfiltration, Service Disruption, Initial Access*).
+
+**2. MITRE ATT&CK Mapping Agent:**
+*   Cross-references the confirmed behavior against the global MITRE framework.
+*   Outputs exact Tactics (e.g., `TA0001: Initial Access`) and Techniques (e.g., `T1190: Exploit Public-Facing Application`), providing immediate structural intelligence for SOC analysts.
+
+<!-- slide -->
+## Slide 8: Agent 4 - Triage & Recommendation
+
+**Role:** The Incident Response Commander.
+
+**Goal:** Consume the assembled AI dossier to determine final severity and prescribe a direct response.
+
+**Data Outputs:**
+*   **Executive Summary:** A concise, plain-text threat explanation.
+*   **Priority Scoring:** Final calculation of impact (Critical, High, Medium, Low).
+*   **Actionable Remediation:** Step-by-step instructions for the SOC (e.g., *"Block IP 1.2.3.4 at the WAF", "Rotate User Credentials for admin"*).
+*   **Confidence Flagging:** Explicitly sets the `requires_human_review` boolean based on the certainty of the overall analysis.
+
+<!-- slide -->
+## Slide 9: Incident Generation & Final Reporting
+
+The system maps all deterministic findings, correlation patterns, and AI conclusions into structured `Incident` objects, rendering a final Markdown report.
+
+**Multi-Vector Correlation Aggregation:**
+*   If an IP triggers multiple Tier 2 rules simultaneously (e.g., *brute force* + *scanner persistence*), the pipeline dynamically aggregates them into a single `composite_multi_vector` incident.
+*   It automatically inherits the highest severity among the matched rules, ensuring clean, deduplicated reporting.
+
+**Tier Matrix Formatting:**
+*   **"AI Analyzed"**: Confirmed True Positives (AI Confidence $\ge 0.7$).
+*   **"AI Analyzed - needs human review"**: Dropped False Positives, or low-confidence TPs.
+*   **"Correlation"**: Aggregate temporal patterns detected natively by Tier 2.
+````

@@ -144,21 +144,19 @@ class RollupService:
             chunks_count += 1
 
             # Time scope
-            if start_time is None or chunk.time_window.start < start_time:
-                start_time = chunk.time_window.start
-            if end_time is None or chunk.time_window.end > end_time:
-                end_time = chunk.time_window.end
+            from dateutil.parser import parse
+            chunk_time = parse(chunk.window_start).replace(tzinfo=None)
+            if start_time is None or chunk_time < start_time:
+                start_time = chunk_time
+            if end_time is None or chunk_time > end_time:
+                end_time = chunk_time
 
-            # File tracking
-            file_ids.add(chunk.file_id)
 
             # Actor key
-            if chunk.actor.username:
-                actor_key = f"user:{chunk.actor.username}"
-            elif chunk.actor.src_ip:
-                actor_key = f"ip:{chunk.actor.src_ip}"
-            elif chunk.actor.src_ips:
-                actor_key = f"ip:{chunk.actor.src_ips[0]}"
+            if chunk.user_context and chunk.user_context.user:
+                actor_key = f"user:{chunk.user_context.user}"
+            elif chunk.src_ip:
+                actor_key = f"ip:{chunk.src_ip}"
             else:
                 continue
 
@@ -173,8 +171,8 @@ class RollupService:
                     "unique_targets": set(),
                     "ports": set(),
                     "unique_days": set(),
-                    "first_seen": chunk.time_window.start,
-                    "last_seen": chunk.time_window.end,
+                    "first_seen": chunk_time,
+                    "last_seen": chunk_time,
                     "pattern_counts": defaultdict(int),
                     "chunk_ids": [],
                     "file_ids": set(),
@@ -182,43 +180,29 @@ class RollupService:
 
             stats = actor_stats[actor_key]
             stats["total_chunks"] += 1
-            stats["total_events"] += chunk.activity_profile.total_events
-            stats["total_denials"] += chunk.activity_profile.deny_count
+            stats["total_events"] += chunk.traffic.request_count
+            error_ratio = chunk.status.ratio_401 + chunk.status.ratio_404 + chunk.status.ratio_500
+            stats["total_denials"] += int(chunk.traffic.request_count * error_ratio)
 
             # IPs
-            if chunk.actor.src_ip:
-                stats["all_ips"].add(chunk.actor.src_ip)
-                stats["ip_event_counts"][chunk.actor.src_ip] += chunk.activity_profile.total_events
-            stats["all_ips"].update(chunk.actor.src_ips)
+            if chunk.src_ip:
+                stats["all_ips"].add(chunk.src_ip)
+                stats["ip_event_counts"][chunk.src_ip] += chunk.traffic.request_count
 
             # Targets (cap at 1000 to prevent unbounded growth)
             if len(stats["unique_targets"]) < 1000:
-                stats["unique_targets"].update(chunk.targets.dst_ips)
-                stats["unique_targets"].update(chunk.targets.dst_hosts)
-
-            # Ports
-            stats["ports"].update(chunk.ports)
+                for target in chunk.targets:
+                    stats["unique_targets"].add(target.url)
 
             # Time
-            stats["unique_days"].add(chunk.time_window.start.date())
-            if chunk.time_window.start < stats["first_seen"]:
-                stats["first_seen"] = chunk.time_window.start
-            if chunk.time_window.end > stats["last_seen"]:
-                stats["last_seen"] = chunk.time_window.end
+            stats["unique_days"].add(chunk_time.date())
+            if chunk_time < stats["first_seen"]:
+                stats["first_seen"] = chunk_time
+            if chunk_time > stats["last_seen"]:
+                stats["last_seen"] = chunk_time
 
             # Temporal pattern
-            stats["pattern_counts"][chunk.temporal_pattern] += 1
-
-            # Chunk/file IDs (cap chunk_ids to save memory)
-            if len(stats["chunk_ids"]) < 500:
-                stats["chunk_ids"].append(chunk.chunk_id)
-            stats["file_ids"].add(chunk.file_id)
-
-            # Cross-file tracking
-            if chunk.actor.src_ip:
-                actor_files[chunk.actor.src_ip].add(chunk.file_id)
-            for target in chunk.targets.dst_hosts:
-                target_files[target].add(chunk.file_id)
+            stats["pattern_counts"][TemporalPattern.RANDOM] += 1
 
         # ── Handle empty input ──
         if chunks_count == 0:
@@ -441,18 +425,22 @@ class RollupService:
             # Flatten nested structures out of the Parquet dataframe
             records = []
             for _, row in pdf.iterrows():
-                actor = row.get("actor", {}) if isinstance(row.get("actor"), dict) else {}
-                activity = row.get("activity_profile", {}) if isinstance(row.get("activity_profile"), dict) else {}
-                tw = row.get("time_window", {}) if isinstance(row.get("time_window"), dict) else {}
+                user_context = row.get("user_context", {}) if isinstance(row.get("user_context"), dict) else {}
+                traffic = row.get("traffic", {}) if isinstance(row.get("traffic"), dict) else {}
+                status = row.get("status", {}) if isinstance(row.get("status"), dict) else {}
+                
+                req_count = traffic.get("request_count", 0)
+                error_ratio = status.get("ratio_401", 0) + status.get("ratio_404", 0) + status.get("ratio_500", 0)
+
                 records.append({
-                    "src_ip": actor.get("src_ip"),
-                    "username": actor.get("username"),
-                    "total_events": activity.get("total_events", 0),
-                    "deny_count": activity.get("deny_count", 0),
-                    "start_time": tw.get("start"),
-                    "end_time": tw.get("end"),
-                    "file_id": str(row.get("file_id", "")),
-                    "temporal_pattern": row.get("temporal_pattern", "random"),
+                    "src_ip": row.get("src_ip"),
+                    "username": user_context.get("user"),
+                    "total_events": req_count,
+                    "deny_count": int(req_count * error_ratio),
+                    "start_time": row.get("window_start"),
+                    "end_time": row.get("window_start"),
+                    "file_id": str(row.get("file_id", "unknown")),
+                    "temporal_pattern": "random",
                 })
 
             # Create cuDF DataFrame natively on the GPU from the highly cleansed records

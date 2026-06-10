@@ -23,23 +23,21 @@ logger = get_logger(__name__)
 _APACHE_STANDARD_RE = re.compile(
     r"^<\d+>\w{3}\s+\d{1,2}\s+\d{2}\:\d{2}\:\d{2}\s+"
     r"(?P<HostName>[\S]+)\s(?P<Daemon>[\w\-\d\[\]]+)\:\s"
-    r"(?P<DstIP>[\d\.\:]+|\-)\s(?P<SrcIP>[\d\.]+|\-)(?P<BeforeStamp>.*?)"
-    r"\[(?P<SystemTStamp>[^\]]+)\][\s\"]+"
+    r"(?P<DstIP>[\d\.\:]+|\-)\s(?P<SrcIP>[\d\.]+|\-)\s"
+    r"(?P<user>\d+|\-)\s(?P<BeforeStamp>.*?)\[(?P<SystemTStamp>[^\]]+)\][\s\"]+"
     r"(?P<HTTPMethod>\w+)\s(?P<URL>.*?)\s+HTTP/[0-9\.]+\"\s+"
-    r"(?P<responsecode>\d+)\s(?P<RXLen>\d+|\-)"
-    r"(?:\s+(?P<TimeTaken>\d+|-))?(?:\s+\d+)?"
-    r"(?P<Tail>.*)$",
+    r"(?P<responsecode>\d+)\s(?P<RXLen>\d+|\-)(?:\s+(?P<TimeTaken>\d+|-))?(?:\s+\d+)?"
+    r"\s*\"(?P<referrer>\S+)\"\s*\"(?P<Useragent>[^\"]+)\"",
     re.DOTALL,
 )
 
 _APACHE_EXTENDED_RE = re.compile(
     r"^<\d+>\w+[\s\d\:]+(?P<HostName>[\S]+)\s(?P<Daemon>[\w\-\d\[\]]+)\:?\s"
-    r"(?P<DstIP>[\d\.]+|\-)\s(?P<SrcIP>[\d\.]+|\-)(?P<BeforeStamp>.*?)"
-    r"\[(?P<SystemTStamp>[^\]]+)\][\s\"]+"
+    r"(?P<DstIP>[\d\.]+|\-)\s(?P<SrcIP>[\d\.]+|\-)\s"
+    r"(?P<user>\d+|\-)(?P<BeforeStamp>.*?)\[(?P<SystemTStamp>[^\]]+)\][\s\"]+"
     r"(?P<HTTPMethod>\w+)\s(?P<URL>.*?)\s+HTTP/[0-9\.]+\"\s+"
-    r"(?P<responsecode>\d+)\s(?P<RXLen>\d+|\-)"
-    r"(?:\s+(?P<TimeTaken>\d+|-))?(?:\s+\d+)?"
-    r"(?P<Tail>.*)$",
+    r"(?P<responsecode>\d+)\s(?P<RXLen>\d+|\-)(?:\s+(?P<TimeTaken>\d+|-))?(?:\s+\d+)?"
+    r"\s*\"(?P<referrer>\S+)\"\s*\"(?P<Useragent>[^\"]+)\"",
     re.DOTALL,
 )
 
@@ -99,8 +97,23 @@ class SyslogApacheParser(BaseParser):
             key: (value if key == "Tail" else self._clean_capture(value))
             for key, value in match.groupdict().items()
         }
-        user_id, domain = self._parse_user_domain(fields.get("BeforeStamp"))
-        referer, user_agent = self._parse_quoted_tail(fields.get("Tail"))
+        
+        # Parse from either new explicit groups or old BeforeStamp/Tail fallback
+        user_id = fields.get("user")
+        domain = None
+        if user_id is None:
+            user_id, domain = self._parse_user_domain(fields.get("BeforeStamp"))
+        else:
+            _, domain = self._parse_user_domain(fields.get("BeforeStamp"))
+            
+        referer = fields.get("referrer")
+        user_agent = fields.get("Useragent")
+        
+        if referer is None or user_agent is None:
+            tail_ref, tail_ua = self._parse_quoted_tail(fields.get("Tail"))
+            referer = referer or tail_ref
+            user_agent = user_agent or tail_ua
+            
         fields["UserID"] = user_id
         fields["domain"] = domain
         fields["HTTPReferer"] = referer
@@ -241,14 +254,15 @@ class SyslogApacheParser(BaseParser):
         return value.replace(r"\"", '"').strip()
 
     def _get_raw(self, data: Dict[str, Any]) -> str | None:
-        for key, value in data.items():
-            if key.strip().lower() in _LOGEVENT_COLS and value is not None:
-                raw = str(value).strip()
-                return raw or None
-
+        """Extract the raw log string, re-joining if split by CSV commas."""
+        parts = []
         for value in data.values():
-            if value is not None and str(value).strip():
-                return str(value).strip()
+            if value is not None:
+                s = str(value)
+                if s.lower() != "nan" and s.strip():
+                    parts.append(s)
+        if parts:
+            return ",".join(parts).strip()
         return None
 
     def _clean_capture(self, value: Optional[str]) -> str | None:

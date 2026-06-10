@@ -53,11 +53,11 @@ def setup_logging() -> None:
     # Remove existing handlers to avoid duplicates on re-init
     root.handlers.clear()
 
-    # 1. Standard Output Handler (Console) - DISABLED
-    # stdout_handler = logging.StreamHandler(sys.stdout)
-    # stdout_handler.setLevel(log_level)
-    # stdout_handler.setFormatter(formatter)
-    # root.addHandler(stdout_handler)
+    # 1. Standard Output Handler (Console)
+    stdout_handler = logging.StreamHandler(sys.stdout)
+    stdout_handler.setLevel(log_level)
+    stdout_handler.setFormatter(formatter)
+    root.addHandler(stdout_handler)
 
     # 2. Timed Rotating File Handler (Archive logs daily at midnight)
     log_dir = settings.data_dir / "logs"

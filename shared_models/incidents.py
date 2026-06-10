@@ -132,6 +132,7 @@ class Incident(BaseModel):
     assigned_to: Optional[str] = None
     tags: List[str] = Field(default_factory=list)
     notes: List[str] = Field(default_factory=list)
+    campaign_id: Optional[UUID] = None
 
     # Timestamps
     created_at: datetime = Field(default_factory=datetime.utcnow)
