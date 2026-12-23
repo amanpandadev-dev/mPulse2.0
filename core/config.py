@@ -97,14 +97,14 @@ class Settings(BaseSettings):
 
     # Authentication
     auth_username_prefix: str = "soc."
-    auth_emp_ids: str = "REMOVED"
+    auth_emp_ids: str = ""
     # Comma-separated map of emp_id:name pairs
-    auth_emp_name_map: str = "REMOVED"
-    auth_common_password: str = "REMOVED"
+    auth_emp_name_map: str = ""
+    auth_common_password: str = Field(min_length=1)
     # Legacy single-user credentials (used only if AUTH_EMP_IDS is empty)
     auth_username: str = "admin"
-    auth_password: str = "REMOVED"
-    auth_secret_key: str = "REMOVED"
+    auth_password: str = Field(min_length=1)
+    auth_secret_key: str = Field(min_length=1)
     auth_token_ttl_minutes: int = 480
 
     # Rollups

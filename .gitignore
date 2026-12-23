@@ -62,3 +62,11 @@ data/classic_sample_logs_only.csv
 # OS
 .DS_Store
 Thumbs.db
+
+# Secrets, input logs and generated output
+.env
+.env.*
+!.env.example
+/data/
+/reports/*.md
+logevent1.csv
